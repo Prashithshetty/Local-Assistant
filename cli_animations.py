@@ -100,7 +100,6 @@ class ListeningAnimation(AnimatedState):
         
         while not self._stop_event.is_set():
             elapsed = time.time() - start_time
-            remaining = max(0, self.duration - elapsed)
             
             # Generate dynamic waveform
             wave = []
@@ -118,17 +117,29 @@ class ListeningAnimation(AnimatedState):
             
             waveform = "".join(wave)
             
-            # Progress bar
-            progress = min(1.0, elapsed / self.duration)
-            prog_width = 10
-            filled = int(prog_width * progress)
-            prog_bar = f"[{'=' * filled}{' ' * (prog_width - filled)}]"
-            
-            output = (
-                f"\r{Colors.CYAN}{Colors.BOLD}>> {self.message} "
-                f"{Colors.RESET}{Colors.CYAN}{waveform} "
-                f"{Colors.DIM}{remaining:.1f}s {prog_bar}{Colors.RESET}"
-            )
+            if self.duration and self.duration > 0:
+                remaining = max(0, self.duration - elapsed)
+                # Progress bar
+                progress = min(1.0, elapsed / self.duration)
+                prog_width = 10
+                filled = int(prog_width * progress)
+                prog_bar = f"[{'=' * filled}{' ' * (prog_width - filled)}]"
+
+                output = (
+                    f"\r{Colors.CYAN}{Colors.BOLD}>> {self.message} "
+                    f"{Colors.RESET}{Colors.CYAN}{waveform} "
+                    f"{Colors.DIM}{remaining:.1f}s {prog_bar}{Colors.RESET}"
+                )
+            else:
+                # Indefinite recording (VAD mode)
+                elapsed_str = f"{elapsed:.1f}s"
+                indicator = "●" if int(phase * 2) % 2 == 0 else "○"
+
+                output = (
+                    f"\r{Colors.CYAN}{Colors.BOLD}>> {self.message} "
+                    f"{Colors.RESET}{Colors.CYAN}{waveform} "
+                    f"{Colors.DIM}{elapsed_str} {Colors.RED}{indicator}{Colors.RESET}"
+                )
             
             sys.stdout.write(output)
             sys.stdout.flush()
@@ -407,7 +418,7 @@ class PulseAnimation(AnimatedState):
 # Context managers for easy use
 @contextmanager
 def listening(duration: int = 5):
-    """Context manager for listening animation."""
+    """Context manager for listening animation. duration=0/None for indefinite."""
     anim = ListeningAnimation(duration)
     anim.start()
     try:
@@ -503,13 +514,13 @@ def print_separator():
     print(f"\n{Colors.DIM}{'─' * 65}{Colors.RESET}\n")
 
 
-def print_instructions(record_duration: int = 5):
+def print_instructions(max_duration: int = 30):
     """Print usage instructions."""
     print(f"""
 {Colors.CYAN}{Colors.BOLD}INSTRUCTIONS{Colors.RESET}
 {Colors.DIM}{'─' * 40}{Colors.RESET}
-  {Colors.WHITE}>{Colors.RESET} Press {Colors.BOLD}ENTER{Colors.RESET} to record ({record_duration}s)
-  {Colors.WHITE}>{Colors.RESET} Speak clearly into microphone
+  {Colors.WHITE}>{Colors.RESET} Press {Colors.BOLD}ENTER{Colors.RESET} to start listening
+  {Colors.WHITE}>{Colors.RESET} Speak clearly (auto-stops on silence)
   {Colors.WHITE}>{Colors.RESET} AI responds with voice + text
   {Colors.WHITE}>{Colors.RESET} Press {Colors.BOLD}CTRL+C{Colors.RESET} to exit
 {Colors.DIM}{'─' * 40}{Colors.RESET}
