@@ -10,6 +10,7 @@ import json
 import time
 import re
 import datetime
+import queue
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
@@ -28,7 +29,10 @@ from model_downloader import ensure_llama_models_exist, get_llama_model_path
 
 # Audio settings
 SAMPLE_RATE = 16000
-RECORD_DURATION = 5
+MAX_RECORD_SECONDS = 30
+SILENCE_LIMIT_SECONDS = 2.0
+PRE_SPEECH_BUFFER_SECONDS = 0.5
+VAD_THRESHOLD = 0.02  # Energy threshold for speech detection
 
 # Kokoro TTS settings
 KOKORO_VOICE = "af_heart"  # American female voice
@@ -38,13 +42,75 @@ KOKORO_LANG = "a"  # American English
 TOOLS = get_all_tools()
 
 
-def record_audio(duration, sample_rate):
-    """Record audio for a fixed duration."""
-    with listening(duration):
-        recording = sd.rec(int(duration * sample_rate), samplerate=sample_rate, channels=1, dtype='float32')
-        sd.wait()
-    print_status("Recording captured!", "success")
-    return recording.flatten()
+def record_audio_vad(sample_rate=16000):
+    """Record audio with Voice Activity Detection (VAD)."""
+    q = queue.Queue()
+
+    def callback(indata, frames, time, status):
+        if status:
+            print(status, file=sys.stderr)
+        q.put(indata.copy())
+
+    blocksize = 1024
+    silence_limit_chunks = int(SILENCE_LIMIT_SECONDS * sample_rate / blocksize)
+    max_chunks = int(MAX_RECORD_SECONDS * sample_rate / blocksize)
+    pre_speech_chunks_max = int(PRE_SPEECH_BUFFER_SECONDS * sample_rate / blocksize)
+
+    recording = []
+    pre_speech_buffer = []
+    silent_chunks = 0
+    is_speaking = False
+
+    print_status(f"Listening... (Speech threshold: {VAD_THRESHOLD})", "info")
+
+    # Use indefinite listening animation
+    with listening(None):
+        with sd.InputStream(samplerate=sample_rate, channels=1, callback=callback, blocksize=blocksize, dtype='float32'):
+            start_time = time.time()
+
+            while True:
+                try:
+                    indata = q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+
+                energy = np.sqrt(np.mean(indata**2))
+
+                if is_speaking:
+                    recording.append(indata)
+                    if energy < VAD_THRESHOLD:
+                        silent_chunks += 1
+                    else:
+                        silent_chunks = 0
+
+                    if silent_chunks > silence_limit_chunks:
+                        print_status("Silence detected, stopping.", "success")
+                        break
+
+                    if len(recording) > max_chunks:
+                        print_status("Max duration reached.", "warning")
+                        break
+                else:
+                    # Update pre-speech buffer
+                    pre_speech_buffer.append(indata)
+                    if len(pre_speech_buffer) > pre_speech_chunks_max:
+                        pre_speech_buffer.pop(0)
+
+                    if energy > VAD_THRESHOLD:
+                        is_speaking = True
+                        recording.extend(pre_speech_buffer)
+                        recording.append(indata)
+                        silent_chunks = 0
+
+                # Timeout if no speech detected for a long time
+                if not is_speaking and (time.time() - start_time) > MAX_RECORD_SECONDS:
+                     print_status("Timeout: No speech detected.", "warning")
+                     return np.array([], dtype=np.float32)
+
+    if not recording:
+        return np.array([], dtype=np.float32)
+
+    return np.concatenate(recording)
 
 
 def play_audio(audio_data, sample_rate=24000):
@@ -273,7 +339,7 @@ def main():
     
     print_status("All models loaded!", "success")
     print_status("Lightweight Llama-3.2-3B assistant ready.", "info")
-    print_instructions(RECORD_DURATION)
+    print_instructions(MAX_RECORD_SECONDS)
     
     try:
         while True:
@@ -284,7 +350,7 @@ def main():
             finally:
                 wait_anim.stop()
             
-            audio = record_audio(RECORD_DURATION, SAMPLE_RATE)
+            audio = record_audio_vad(SAMPLE_RATE)
             
             if len(audio) == 0:
                 continue
